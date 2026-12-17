@@ -94,6 +94,10 @@ public final class SelfTestRunner {
         if (vehicle.getVehicleType() != VehicleType.AIRPLANE) {
             throw new IllegalStateException("unexpected vehicle type: " + vehicle.getVehicleType());
         }
+        vehicle.setXRot(0.0F);
+        vehicle.setZRot(0.0F);
+        vehicle.setOnGroundWithKnownMovement(false, net.minecraft.world.phys.Vec3.ZERO);
+        vehicle.setDeltaMovement(0.0D, 0.0D, 1.0D);
 
         float pitch = 0.5F;
         float roll = 1.0F;
@@ -104,8 +108,14 @@ public final class SelfTestRunner {
         double expectPitch = pitch * ServerConfig.PITCH_SCALE.get();
         double eps = 1.0E-3D;
 
-        if (Math.abs(vehicle.getMouseMoveSpeedX()) > eps) {
-            throw new IllegalStateException("mouse X must stay 0 in direct-yaw RollBird: got " + vehicle.getMouseMoveSpeedX());
+        // 固定翼 A/D 走原生 mouseMoveSpeedX 偏航（受 SW yawLimit 限制），不再直接改 yRot。
+        double yawLimit = 0.3D;
+        double desiredYaw = net.minecraft.util.Mth.clamp(
+                yaw * ServerConfig.FIXED_WING_YAW_RATE.get() * 0.05D, -yawLimit, yawLimit);
+        double expectMouseX = desiredYaw / (0.24D * 1.0D);
+        if (Math.abs(vehicle.getMouseMoveSpeedX() - expectMouseX) > eps) {
+            throw new IllegalStateException("fixed-wing mouse X mismatch: got " + vehicle.getMouseMoveSpeedX()
+                    + " expected " + expectMouseX);
         }
         if (Math.abs(vehicle.getMouseMoveSpeedY() - expectPitch) > eps) {
             throw new IllegalStateException("pitch channel mismatch: got " + vehicle.getMouseMoveSpeedY() + " expected " + expectPitch);
@@ -114,16 +124,15 @@ public final class SelfTestRunner {
             throw new IllegalStateException("roll A/D keys must be cleared: right=" + vehicle.rightInputDown()
                     + " left=" + vehicle.leftInputDown());
         }
-        double expectDeltaRot = -roll * ServerConfig.ROLL_SCALE.get();
+        double rollCoupling = 0.02D * (60.0D - 0.0D) / 60.0D * expectMouseX * 1.0D;
+        double expectDeltaRot = -roll * ServerConfig.FIXED_WING_ROLL_SCALE.get() + rollCoupling;
         if (Math.abs(vehicle.getDeltaRot() - expectDeltaRot) > eps) {
             throw new IllegalStateException("roll deltaRot mismatch: got " + vehicle.getDeltaRot()
                     + " expected " + expectDeltaRot);
         }
-        double expectExtraYaw = yaw * ServerConfig.MAX_YAW_RATE.get() * 0.05D;
         double actualExtraYaw = net.minecraft.util.Mth.wrapDegrees(vehicle.getYRot());
-        if (Math.abs(net.minecraft.util.Mth.wrapDegrees((float) (actualExtraYaw - expectExtraYaw))) > 0.05D) {
-            throw new IllegalStateException("extra yaw delta mismatch: got " + actualExtraYaw
-                    + " expected " + expectExtraYaw);
+        if (Math.abs(actualExtraYaw) > eps) {
+            throw new IllegalStateException("fixed-wing A/D must not write yRot directly: got " + actualExtraYaw);
         }
 
         SbwControl.LOGGER.info("[sbwcontrol][SELFTEST] vehicle={} pos={} yawCh={} pitchCh={} rollCh={}",

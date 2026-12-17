@@ -7,7 +7,11 @@ import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
 import com.atsuishio.superbwarfare.event.ClientEventHandler;
 import com.sakasiyhaha.sbwcontrol.SbwControl;
 import com.sakasiyhaha.sbwcontrol.camera.CameraPreset;
+import com.sakasiyhaha.sbwcontrol.camera.CameraMath;
+import com.sakasiyhaha.sbwcontrol.camera.view.CameraAimMode;
+import com.sakasiyhaha.sbwcontrol.camera.view.CameraRollMode;
 import com.sakasiyhaha.sbwcontrol.camera.view.CameraViewMode;
+import com.sakasiyhaha.sbwcontrol.camera.view.FixedWingCameraBackend;
 import com.sakasiyhaha.sbwcontrol.camera.view.VehicleViewMode;
 import com.sakasiyhaha.sbwcontrol.camera.dynamic.CenteredChaseCamera;
 import com.sakasiyhaha.sbwcontrol.camera.dynamic.DynamicCameraContext;
@@ -53,6 +57,11 @@ public final class CameraHandler {
     private static boolean dynamicEngineWasV3 = true;
 
     private static int trackedVehicleId = -1;
+    private static int trackedSeat = -1;
+    private static CameraViewMode lastViewMode = CameraViewMode.NATIVE;
+    private static CameraRollMode lastRollFollowMode = CameraRollMode.PARTIAL;
+    private static FixedWingCameraBackend lastBackend = FixedWingCameraBackend.INDEPENDENT;
+    private static CameraAimMode lastAimMode = CameraAimMode.CENTER;
     private static double prevYaw;
     private static double prevPitch;
     private static double offsetYaw;
@@ -84,6 +93,9 @@ public final class CameraHandler {
     private static double smoothedYawRate;
     private static double smoothedPitchRate;
     private static double smoothedRollRate;
+    private static double smoothedFovMultiplier = 1.0D;
+    /** 最近一帧实际应用给事件的 FOV（含 tps_fov / 速度倍率）；NaN 表示本帧未应用。 */
+    private static double lastAppliedFov = Double.NaN;
     private static double prevVehicleRoll = Double.NaN;
     /** 供遥测/调试读取：最近一帧实际应用的相机角度、滚转、活动度。 */
     private static double lastCamYaw;
@@ -96,6 +108,17 @@ public final class CameraHandler {
     private static boolean lastHelicopter;
     private static boolean lastRollFollowEnabled;
     private static double lastRollCoupling;
+    /** freeCam 释放后的视角回中：记录自由相机最后一帧角度，并在 0.22s 内混回动态/跟随视角。 */
+    private static final double FREE_CAM_RETURN_SECONDS = 0.22D;
+    private static boolean freeCamCapturing;
+    private static boolean freeCamTransitionActive;
+    private static double freeCamCaptureYaw;
+    private static double freeCamCapturePitch;
+    private static double freeCamCaptureRoll;
+    private static double freeCamBlendFromYaw;
+    private static double freeCamBlendFromPitch;
+    private static double freeCamBlendFromRoll;
+    private static long freeCamBlendStartNanos;
 
     /** 非线性（临界阻尼弹簧）平滑状态：速度会跨帧保留，避免每帧直接跳到目标造成"生硬帧感"。 */
     private static final double[] OFFSET_YAW_VEL = new double[1];
@@ -130,20 +153,25 @@ public final class CameraHandler {
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer player = mc.player;
         if (player == null) {
-            resetTrack();
+            resetToNative();
             return;
         }
         if (!(player.getVehicle() instanceof VehicleEntity vehicle)) {
-            resetTrack();
+            resetToNative();
+            return;
+        }
+        if (!ClientConfig.CAMERA_ENABLED.get()) {
+            resetToNative();
             return;
         }
         VehicleType type = vehicle.getVehicleType();
         if (type != VehicleType.AIRPLANE && type != VehicleType.HELICOPTER) {
-            resetTrack();
+            resetToNative();
             return;
         }
         // 卓越前线原生自由相机自己控制视角，不能叠加 Sticky/动态偏移。
         if (ClientEventHandler.isFreeCam(player)) {
+            captureFreeCam(event);
             resetTrack();
             return;
         }
@@ -163,30 +191,47 @@ public final class CameraHandler {
         lastRollFollowEnabled = rollFollowEnabled;
         lastRollCoupling = rollCoupling;
         boolean zoomView = ClientEventHandler.zoomVehicle;
-        boolean firstPersonView = mc.options.getCameraType() == CameraType.FIRST_PERSON || zoomView;
-        if (firstPersonView && !ClientConfig.CAMERA_FIRST_PERSON.get()) {
-            resetTrack();
+        CameraType cameraType = mc.options.getCameraType();
+        // 第一人称/ADS 与第三视角前视保持原生：本相机只接管第三人称后视。
+        boolean firstPersonView = cameraType == CameraType.FIRST_PERSON || zoomView;
+        if (firstPersonView || cameraType == CameraType.THIRD_PERSON_FRONT) {
+            resetToNative();
             return;
         }
-        boolean fp = firstPersonView;
         int seat = vehicle.getSeatIndex(player);
         if (!vehicle.useAircraftCamera(seat)) {
-            resetTrack();
+            resetToNative();
             return;
         }
         CameraViewMode viewMode = resolveViewMode(type);
-        if (fp) {
-            // 第一人称/ADS 始终使用卓越前线原生相机。
-            resetTrack();
+        if (viewMode == CameraViewMode.NATIVE) {
+            lastViewMode = CameraViewMode.NATIVE;
+            resetToNative();
             return;
         }
-        if (viewMode == CameraViewMode.NATIVE) {
-            resetTrack();
-            return;
+        FixedWingCameraBackend backend = ClientConfig.CAMERA_FIXED_WING_BACKEND.get();
+        // 直接换载具/换座位/切换模式或后端时，避免旧状态的摆臂方向、roll 弹簧和碰撞距离串过来。
+        if (vehicle.getId() != trackedVehicleId || seat != trackedSeat
+                || viewMode != lastViewMode || backend != lastBackend) {
+            trackedVehicleId = vehicle.getId();
+            trackedSeat = seat;
+            CENTERED_CHASE.reset();
+            freeCamTransitionActive = false;
+        }
+        lastViewMode = viewMode;
+        lastRollFollowMode = type == VehicleType.HELICOPTER
+                ? ClientConfig.CAMERA_HELICOPTER_ROLL_FOLLOW_MODE.get()
+                : ClientConfig.CAMERA_ROLL_FOLLOW_MODE.get();
+        lastBackend = backend;
+        lastAimMode = ClientConfig.CAMERA_AIM_MODE.get();
+        if (freeCamCapturing) {
+            CENTERED_CHASE.markFreeCamReturnFromLastLocal();
         }
         CENTERED_CHASE.apply(event, vehicle, seat, (float) event.getPartialTick(), viewMode);
-        offsetYaw = CENTERED_CHASE.getYawOffset();
-        offsetPitch = CENTERED_CHASE.getPitchOffset();
+        applyFreeCamReturn(event);
+        boolean centerOffsetUsed = lastAimMode == CameraAimMode.CENTER;
+        offsetYaw = centerOffsetUsed ? CENTERED_CHASE.getYawOffset() : 0.0D;
+        offsetPitch = centerOffsetUsed ? CENTERED_CHASE.getPitchOffset() : 0.0D;
         offsetPhase = OffsetPhase.NORMAL;
         edgeBrakeState = 0.0D;
         edgeSpeedScale = 1.0D;
@@ -202,7 +247,75 @@ public final class CameraHandler {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onComputeFov(ViewportEvent.ComputeFov event) {
-        // 视角接管不修改 FOV：第一人称/ADS/超速 FOV 全部保持卓越前线原生。
+        // Forge 每帧会触发两次 ComputeFov：世界投影（usedConfiguredFov=true）与手部投影
+        // （renderItemInHand 传入 70° 基值，usedConfiguredFov=false）。只处理世界投影，
+        // 否则会把手部 70° 写进 lastAppliedFov、并让速度 FOV 在同一帧被推进两次。
+        if (!event.usedConfiguredFov()) {
+            return;
+        }
+        lastAppliedFov = Double.NaN;
+        Minecraft mc = Minecraft.getInstance();
+        LocalPlayer player = mc.player;
+        if (player == null || !ClientConfig.CAMERA_ENABLED.get()
+                || !(player.getVehicle() instanceof VehicleEntity vehicle)) {
+            smoothedFovMultiplier = 1.0D;
+            return;
+        }
+        VehicleType type = vehicle.getVehicleType();
+        if (type != VehicleType.AIRPLANE
+                && (type != VehicleType.HELICOPTER || !ClientConfig.CAMERA_HELICOPTER_FOV_ENABLED.get())) {
+            smoothedFovMultiplier = 1.0D;
+            return;
+        }
+        CameraType cameraType = mc.options.getCameraType();
+        if (cameraType == CameraType.FIRST_PERSON
+                || cameraType == CameraType.THIRD_PERSON_FRONT
+                || ClientEventHandler.zoomVehicle
+                || ClientEventHandler.isFreeCam(player)) {
+            smoothedFovMultiplier = 1.0D;
+            return;
+        }
+        int seat = vehicle.getSeatIndex(player);
+        if (!vehicle.useAircraftCamera(seat)) {
+            smoothedFovMultiplier = 1.0D;
+            return;
+        }
+        if (resolveViewMode(type) == CameraViewMode.NATIVE) {
+            smoothedFovMultiplier = 1.0D;
+            return;
+        }
+        // 兼容旧 TOML：旧版本在 sticky_rigid + roll_airplane_enabled 时不应用速度 FOV。
+        if (ClientConfig.CAMERA_STICKY_RIGID.get()
+                && ClientConfig.CAMERA_ROLL_AIRPLANE_ENABLED.get()) {
+            smoothedFovMultiplier = 1.0D;
+            return;
+        }
+        CameraPreset preset = ClientConfig.CAMERA_PRESET.get();
+        if (preset == CameraPreset.VANILLA) {
+            smoothedFovMultiplier = 1.0D;
+            return;
+        }
+        double speed = vehicle.getDeltaMovement().length();
+        double gain = ClientConfig.CAMERA_FOV_GAIN.get() * preset.fovScale;
+        double target = 1.0D + gain * Mth.clamp(speed / 2.0D, 0.0D, 1.0D);
+        double dt = Math.max(1.0E-3D, mc.getDeltaFrameTime());
+        double alpha = 1.0D - Math.exp(-dt / 0.08D);
+        smoothedFovMultiplier += (target - smoothedFovMultiplier) * alpha;
+        double tpsFov = ClientConfig.CAMERA_TPS_FOV.get();
+        double baseFov = tpsFov > 0.05D ? tpsFov : event.getFOV();
+        double appliedFov = baseFov * smoothedFovMultiplier;
+        event.setFOV((float) appliedFov);
+        lastAppliedFov = appliedFov;
+    }
+
+    /** 当前速度 FOV 倍率（1.0 = 未改变）；供遥测/A-B 对比使用。 */
+    public static double getFovMultiplier() {
+        return smoothedFovMultiplier;
+    }
+
+    /** 最近一帧实际 FOV；未应用时为 NaN（NoseMarker 投影用）。 */
+    public static double getLastAppliedFov() {
+        return lastAppliedFov;
     }
 
     private static double alpha(double dt, double lagSeconds) {
@@ -451,6 +564,11 @@ public final class CameraHandler {
 
     private static void resetTrack() {
         trackedVehicleId = -1;
+        trackedSeat = -1;
+        lastViewMode = CameraViewMode.NATIVE;
+        lastRollFollowMode = ClientConfig.CAMERA_ROLL_FOLLOW_MODE.get();
+        lastBackend = ClientConfig.CAMERA_FIXED_WING_BACKEND.get();
+        lastAimMode = ClientConfig.CAMERA_AIM_MODE.get();
         offsetYaw = 0.0D;
         offsetPitch = 0.0D;
         recenterActive = false;
@@ -487,6 +605,8 @@ public final class CameraHandler {
         lastStockRoll = 0.0D;
         lastAgility = 1.0D;
         lastActivity = 0.0D;
+        smoothedFovMultiplier = 1.0D;
+        lastAppliedFov = Double.NaN;
         lastApplied = false;
         lastFinalCameraYaw = Double.NaN;
         smoothedRel = null;
@@ -496,6 +616,49 @@ public final class CameraHandler {
         REL_X_VEL[0] = 0.0D;
         REL_Y_VEL[0] = 0.0D;
         REL_Z_VEL[0] = 0.0D;
+    }
+
+    /** 回到原生/暂停接管时同时清掉 freeCam 回中状态，避免之后错误混入旧自由视角。 */
+    private static void resetToNative() {
+        resetTrack();
+        freeCamCapturing = false;
+        freeCamTransitionActive = false;
+    }
+
+    /** 记录 SW 原生自由相机的最后一帧视角；释放后用于平滑回中。 */
+    private static void captureFreeCam(ViewportEvent.ComputeCameraAngles event) {
+        freeCamCapturing = true;
+        freeCamTransitionActive = false;
+        freeCamCaptureYaw = event.getYaw();
+        freeCamCapturePitch = event.getPitch();
+        freeCamCaptureRoll = event.getRoll();
+    }
+
+    /**
+     * freeCam 释放回中：位置立即回到动态/跟随机位，视角在 0.22s 内从自由视角
+     * 平滑混到当前相机角度（yaw 走最短弧），避免释放时视线硬切。
+     */
+    private static void applyFreeCamReturn(ViewportEvent.ComputeCameraAngles event) {
+        if (freeCamCapturing) {
+            freeCamCapturing = false;
+            freeCamTransitionActive = true;
+            freeCamBlendFromYaw = freeCamCaptureYaw;
+            freeCamBlendFromPitch = freeCamCapturePitch;
+            freeCamBlendFromRoll = freeCamCaptureRoll;
+            freeCamBlendStartNanos = System.nanoTime();
+        }
+        if (!freeCamTransitionActive) {
+            return;
+        }
+        double elapsed = (System.nanoTime() - freeCamBlendStartNanos) * 1.0E-9D;
+        double t = Mth.clamp(elapsed / FREE_CAM_RETURN_SECONDS, 0.0D, 1.0D);
+        double smooth = CameraMath.smoothstep(t);
+        event.setYaw((float) CameraMath.shortestLerp(freeCamBlendFromYaw, event.getYaw(), smooth));
+        event.setPitch((float) CameraMath.shortestLerp(freeCamBlendFromPitch, event.getPitch(), smooth));
+        event.setRoll((float) CameraMath.shortestLerp(freeCamBlendFromRoll, event.getRoll(), smooth));
+        if (t >= 1.0D) {
+            freeCamTransitionActive = false;
+        }
     }
 
     // ---- 调试用只读状态 ----
@@ -578,5 +741,41 @@ public final class CameraHandler {
 
     public static boolean isApplied() {
         return lastApplied;
+    }
+
+    public static CameraViewMode getLastViewMode() {
+        return lastViewMode;
+    }
+
+    public static CameraRollMode getLastRollFollowMode() {
+        return lastRollFollowMode;
+    }
+
+    public static FixedWingCameraBackend getLastBackend() {
+        return lastBackend;
+    }
+
+    public static CameraAimMode getLastAimMode() {
+        return lastAimMode;
+    }
+
+    public static double getEffectiveBankFollow() {
+        return CENTERED_CHASE.getEffectiveBankFollow();
+    }
+
+    public static double getPathAuthority() {
+        return CENTERED_CHASE.getPathAuthority();
+    }
+
+    public static double getBoomWantedDistance() {
+        return CENTERED_CHASE.getBoomWantedDistance();
+    }
+
+    public static double getBoomDistance() {
+        return CENTERED_CHASE.getBoomDistance();
+    }
+
+    public static boolean isBoomClamped() {
+        return CENTERED_CHASE.isBoomClamped();
     }
 }

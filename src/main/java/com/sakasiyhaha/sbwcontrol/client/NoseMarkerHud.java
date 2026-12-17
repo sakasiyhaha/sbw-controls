@@ -4,6 +4,7 @@ import com.atsuishio.superbwarfare.data.vehicle.subdata.VehicleType;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
 import com.atsuishio.superbwarfare.event.ClientEventHandler;
 import com.sakasiyhaha.sbwcontrol.SbwControl;
+import com.sakasiyhaha.sbwcontrol.camera.CameraMath;
 import com.sakasiyhaha.sbwcontrol.config.ClientConfig;
 import net.minecraft.client.Camera;
 import net.minecraft.client.CameraType;
@@ -34,7 +35,7 @@ public final class NoseMarkerHud {
     public static void onRenderGui(RenderGuiEvent.Post event) {
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer player = mc.player;
-        if (player == null || !ClientConfig.CAMERA_ENABLED.get() || !ClientConfig.CAMERA_NOSE_MARKER.get()) {
+        if (player == null || !ClientConfig.CAMERA_ENABLED.get()) {
             return;
         }
         if (mc.options.hideGui || mc.options.getCameraType() == CameraType.FIRST_PERSON
@@ -92,36 +93,38 @@ public final class NoseMarkerHud {
         } catch (Throwable ignored) {
             // 准星辅助是可选功能，任何异常都不应影响游戏
             ClientConfig.CAMERA_NOSE_MARKER.set(false);
+            ClientConfig.CAMERA_REPLACE_CROSSHAIR.set(false);
             ClientConfig.SPEC.save();
         }
     }
 
-    /** 世界坐标 → GUI 坐标（近似透视投影，忽略相机 roll；仅用于辅助标记）。 */
+    /** 世界坐标 → GUI 坐标（近似透视投影；计入 event roll 与本模组实际世界 FOV）。 */
     private static int[] project(Minecraft mc, Camera camera, Vec3 world) {
         Vec3 cameraPos = camera.getPosition();
-        double yaw = Math.toRadians(camera.getYRot());
-        double pitch = Math.toRadians(camera.getXRot());
-        double forwardX = -Math.sin(yaw) * Math.cos(pitch);
-        double forwardY = -Math.sin(pitch);
-        double forwardZ = Math.cos(yaw) * Math.cos(pitch);
-        double rightX = -Math.cos(yaw);
-        double rightZ = -Math.sin(yaw);
-        // up = right × forward
-        double upX = 0.0D * forwardZ - rightZ * forwardY;
-        double upY = rightZ * forwardX - rightX * forwardZ;
-        double upZ = rightX * forwardY - 0.0D * forwardX;
+        // 相机可能处于本模组的 roll follow / 跟随状态；投影必须计入 event roll，
+        // 否则 BODY/FOLLOW 下 NoseMarker 会相对真实炮口方向偏移。
+        double cameraRoll = CameraHandler.isApplied() ? CameraHandler.getLastCamRoll() : 0.0D;
+        Vec3[] axes = CameraMath.cameraAxes(camera.getYRot(), camera.getXRot(), cameraRoll);
+        Vec3 right = axes[0];
+        Vec3 up = axes[1];
+        Vec3 forward = axes[2];
         double dx = world.x - cameraPos.x;
         double dy = world.y - cameraPos.y;
         double dz = world.z - cameraPos.z;
-        double camX = dx * rightX + dz * rightZ;
-        double camY = dx * upX + dy * upY + dz * upZ;
-        double camZ = dx * forwardX + dy * forwardY + dz * forwardZ;
+        double camX = dx * right.x + dy * right.y + dz * right.z;
+        double camY = dx * up.x + dy * up.y + dz * up.z;
+        double camZ = dx * forward.x + dy * forward.y + dz * forward.z;
         if (camZ <= 0.05D) {
             return null;
         }
         int width = mc.getWindow().getGuiScaledWidth();
         int height = mc.getWindow().getGuiScaledHeight();
-        double fov = mc.options.fov().get() * Math.PI / 180.0D;
+        double fovDegrees = mc.options.fov().get();
+        double appliedFov = CameraHandler.getLastAppliedFov();
+        if (Double.isFinite(appliedFov) && appliedFov > 0.05D) {
+            fovDegrees = appliedFov;
+        }
+        double fov = fovDegrees * Math.PI / 180.0D;
         double tanHalf = Math.tan(fov / 2.0D);
         double aspect = (double) width / (double) height;
         double ndcX = camX / (camZ * tanHalf * aspect);

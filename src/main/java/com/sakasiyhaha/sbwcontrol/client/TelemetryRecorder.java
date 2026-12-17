@@ -206,6 +206,12 @@ public final class TelemetryRecorder {
         cfg.addProperty("fixedWingBackend", ClientConfig.CAMERA_FIXED_WING_BACKEND.get().name());
         cfg.addProperty("fixedWingDistance", ClientConfig.CAMERA_FIXED_WING_DISTANCE.get());
         cfg.addProperty("fixedWingHeight", ClientConfig.CAMERA_FIXED_WING_HEIGHT.get());
+        cfg.addProperty("cameraPathBlend", ClientConfig.CAMERA_PATH_BLEND.get());
+        cfg.addProperty("cameraLookAhead", ClientConfig.CAMERA_LOOK_AHEAD.get());
+        cfg.addProperty("cameraBankFollow", ClientConfig.CAMERA_BANK_FOLLOW.get());
+        cfg.addProperty("cameraRollFollowMode", ClientConfig.CAMERA_ROLL_FOLLOW_MODE.get().name());
+        cfg.addProperty("cameraHelicopterRollFollowMode", ClientConfig.CAMERA_HELICOPTER_ROLL_FOLLOW_MODE.get().name());
+        cfg.addProperty("cameraHelicopterFovEnabled", ClientConfig.CAMERA_HELICOPTER_FOV_ENABLED.get());
         cfg.addProperty("cameraInvertPitch", ClientConfig.CAMERA_INVERT_PITCH.get());
         cfg.addProperty("distanceMode", ClientConfig.CAMERA_DISTANCE_MODE.get().name());
         cfg.addProperty("airplaneDistanceExtra", ClientConfig.CAMERA_AIRPLANE_DISTANCE_EXTRA.get());
@@ -245,6 +251,7 @@ public final class TelemetryRecorder {
         cfg.addProperty("distanceGain", ClientConfig.CAMERA_DISTANCE_GAIN.get());
         cfg.addProperty("adsScale", ClientConfig.CAMERA_ADS_SCALE.get());
         cfg.addProperty("fovGain", ClientConfig.CAMERA_FOV_GAIN.get());
+        cfg.addProperty("tpsFov", ClientConfig.CAMERA_TPS_FOV.get());
         o.add("config", cfg);
 
         writer.write(o.toString());
@@ -315,6 +322,10 @@ public final class TelemetryRecorder {
         lastVehicleRoll = roll;
         veh.addProperty("rollRate", round(rollRate, 2));
         veh.addProperty("speed", round(vehicle.getDeltaMovement().length(), 3));
+        veh.addProperty("power", round(vehicle.getPower(), 4));
+        veh.addProperty("forwardInputDown", vehicle.forwardInputDown());
+        veh.addProperty("sprintInputDown", vehicle.sprintInputDown());
+        veh.addProperty("verticalSpeed", round(vehicle.getDeltaMovement().y, 3));
         veh.addProperty("onGround", vehicle.onGround());
         veh.addProperty("x", round(vehicle.getX(), 3));
         veh.addProperty("y", round(vehicle.getY(), 3));
@@ -323,6 +334,18 @@ public final class TelemetryRecorder {
 
         if (flying && CameraHandler.isApplied()) {
             JsonObject cam = new JsonObject();
+            cam.addProperty("viewMode", CameraHandler.getLastViewMode().name());
+            cam.addProperty("fixedWingBackend", CameraHandler.getLastBackend().name());
+            cam.addProperty("aimMode", CameraHandler.getLastAimMode().name());
+            cam.addProperty("rollFollowMode", CameraHandler.getLastRollFollowMode().name());
+            cam.addProperty("effectiveBankFollow", round(CameraHandler.getEffectiveBankFollow(), 4));
+            cam.addProperty("pathAuthority", round(CameraHandler.getPathAuthority(), 4));
+            cam.addProperty("boomWantedDistance", round(CameraHandler.getBoomWantedDistance(), 3));
+            cam.addProperty("boomDistance", round(CameraHandler.getBoomDistance(), 3));
+            cam.addProperty("boomClamped", CameraHandler.isBoomClamped());
+            cam.addProperty("fovMultiplier", round(CameraHandler.getFovMultiplier(), 4));
+            cam.addProperty("effectiveFov", Double.isFinite(CameraHandler.getLastAppliedFov())
+                    ? round(CameraHandler.getLastAppliedFov(), 3) : -1.0D);
             cam.addProperty("yaw", round(CameraHandler.getLastCamYaw(), 3));
             cam.addProperty("pitch", round(CameraHandler.getLastCamPitch(), 3));
             cam.addProperty("eventRoll", round(CameraHandler.getLastCamRoll(), 3));
@@ -357,6 +380,17 @@ public final class TelemetryRecorder {
         params.addProperty("lagPitch", ClientConfig.CAMERA_LAG_PITCH.get());
         params.addProperty("lagRoll", ClientConfig.CAMERA_LAG_ROLL.get());
         params.addProperty("rollRatio", ClientConfig.CAMERA_ROLL_RATIO.get());
+        params.addProperty("pathBlend", ClientConfig.CAMERA_PATH_BLEND.get());
+        params.addProperty("lookAhead", ClientConfig.CAMERA_LOOK_AHEAD.get());
+        params.addProperty("bankFollow", ClientConfig.CAMERA_BANK_FOLLOW.get());
+        params.addProperty("rollFollowMode", ClientConfig.CAMERA_ROLL_FOLLOW_MODE.get().name());
+        params.addProperty("helicopterRollFollowMode", ClientConfig.CAMERA_HELICOPTER_ROLL_FOLLOW_MODE.get().name());
+        params.addProperty("helicopterFovEnabled", ClientConfig.CAMERA_HELICOPTER_FOV_ENABLED.get());
+        params.addProperty("tpsFov", ClientConfig.CAMERA_TPS_FOV.get());
+        params.addProperty("effectiveAirplaneBankFollow",
+                ClientConfig.CAMERA_ROLL_FOLLOW_MODE.get().resolve(ClientConfig.CAMERA_BANK_FOLLOW.get()));
+        params.addProperty("effectiveHelicopterBankFollow",
+                ClientConfig.CAMERA_HELICOPTER_ROLL_FOLLOW_MODE.get().resolve(ClientConfig.CAMERA_BANK_FOLLOW.get()));
         params.addProperty("centerLateral", ClientConfig.CAMERA_CENTER_LATERAL.get());
         params.addProperty("offsetPhase", CameraHandler.getOffsetPhase().name());
         params.addProperty("edgeBrakeState", CameraHandler.getEdgeBrakeState());

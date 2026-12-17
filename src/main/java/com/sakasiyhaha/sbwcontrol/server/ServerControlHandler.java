@@ -1,5 +1,6 @@
 package com.sakasiyhaha.sbwcontrol.server;
 
+import com.atsuishio.superbwarfare.data.vehicle.subdata.EngineInfo;
 import com.atsuishio.superbwarfare.data.vehicle.subdata.EngineType;
 import com.atsuishio.superbwarfare.data.vehicle.subdata.VehicleType;
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
@@ -32,7 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@code mouseMoveSpeedX/Y} 与 {@code deltaRot} 计算。本类在每 tick 开始（实体 tick 之前）
  * 把这些公开字段写成客户端发来的三通道值：
  * <ul>
- *   <li>偏航通道 → {@code mouseInput(x=yaw)}（引擎里鼠标 X 本来就负责偏航/滚转中的偏航项）</li>
+ *   <li>偏航通道 → {@code mouseInput(x=yaw)}；固定翼与旋翼机都反解引擎原生鼠标 X 偏航公式</li>
  *   <li>俯仰通道 → {@code mouseInput(y=pitch)}（引擎里鼠标 Y 负责俯仰）</li>
  *   <li>滚转通道 → {@code setDeltaRot(...)}（引擎里 A/D 的滚转通道最终就是 deltaRot）</li>
  * </ul>
@@ -323,41 +324,176 @@ public final class ServerControlHandler {
      * - 直升机 A/D 偏航 → 原版 mouseMoveSpeedX，但按之前的数学公式反算，
      *   保持“每 tick 偏航 = yaw * max_yaw_rate * 0.05”的相同手感：
      *   SW 引擎 yRot += yawSpeed * clamp(2 * mouseX * synchedPropellerRot, -10, 10)
-     *   ⇒ mouseX = yaw * max_yaw_rate / (40 * synchedPropellerRot)
-     * - 固定翼 A/D 偏航 → 沿用直接 yRot 公式（固定翼引擎没有同形式的 mouse X 偏航项）。
+     * - 固定翼 A/D 偏航 → 反解 aircraftEngine 的 mouseMoveSpeedX 偏航公式：
+     *   yRot += yawSpeed * clamp(0.24 * speed * mouseX, -yawLimit, yawLimit)
+     *   yawLimit = 0.3 + 3.2 * |calculateY(roll)|
+     *   因此固定翼 A/D 偏航权限会随速度/坡度变化（原生 bank-to-turn 特性），不再直接写 yRot。
      * - 鼠标左右滚转 → 直接写 deltaRot（旧版手感：模拟量无级、无按键 ramp）。
      * - 俯仰 → mouseMoveSpeedY。
      * 炮弹方向由 getShootVec Mixin 固定到客户端当帧瞄准方向。
      */
     public static void applyToVehicle(VehicleEntity vehicle, RemoteInput input) {
+        boolean airplane = vehicle.getVehicleType() == VehicleType.AIRPLANE;
         double pitchScale = ServerConfig.PITCH_SCALE.get();
-        double maxYawRate = ServerConfig.MAX_YAW_RATE.get();
-        double mouseYaw = helicopterMouseYaw(vehicle, input.yaw, maxYawRate);
-        if (vehicle.getVehicleType() == VehicleType.AIRPLANE
-                && maxYawRate > 0.0D && !vehicle.onGround()
-                && Math.abs(input.yaw) > 1.0E-4F) {
-            vehicle.setYRot(vehicle.getYRot() + (float) (input.yaw * maxYawRate * 0.05D));
+        double yawRate = airplane ? ServerConfig.FIXED_WING_YAW_RATE.get() : ServerConfig.MAX_YAW_RATE.get();
+        double rollScale = airplane ? ServerConfig.FIXED_WING_ROLL_SCALE.get() : ServerConfig.ROLL_SCALE.get();
+        double mouseYaw = airplane
+                ? fixedWingMouseYaw(vehicle, input.yaw, yawRate)
+                : helicopterMouseYaw(vehicle, input.yaw, yawRate);
+        float pitchCommand = applyFixedWingPitchEnvelope(vehicle, input.pitch);
+        vehicle.mouseInput(mouseYaw, pitchCommand * pitchScale);
+        // 负号：SW 的 deltaRot 正方向是向左滚转。mouseMoveSpeedX 在固定翼/旋翼机
+        // 引擎里也会耦合进滚转项，这里反向补偿，保持鼠标滚转通道独立。
+        double deltaRot = -input.roll * rollScale;
+        deltaRot += airplane
+                ? fixedWingMouseRollCoupling(vehicle, mouseYaw)
+                : -helicopterMouseRollCoupling(vehicle, mouseYaw);
+        vehicle.setDeltaRot((float) deltaRot);
+        // 固定翼：按住 W 且在空中时，自动进入 SW 原生最大油门档（Sprint 输入位）。
+        if (airplane && ServerConfig.FIXED_WING_AUTO_SPRINT.get()
+                && !vehicle.onGround() && vehicle.forwardInputDown()) {
+            vehicle.setSprintInputDown(true);
         }
-        vehicle.mouseInput(mouseYaw, input.pitch * pitchScale);
-        // 负号：SW 的 deltaRot 正方向是向左滚转。
-        vehicle.setDeltaRot((float) (-input.roll * ServerConfig.ROLL_SCALE.get()));
         // 清理 A/D 输入位，避免引擎再把按键解释成一次额外滚转。
         vehicle.setLeftInputDown(false);
         vehicle.setRightInputDown(false);
     }
 
     /**
-     * 直升机 A/D 偏航用原版 mouseMoveSpeedX，并按旧公式反算保持相同手感：
-     * SW 引擎 yRot += yawSpeed * clamp(2 * mouseX * synchedPropellerRot, -10, 10)
-     * 期望每 tick 偏航 = yaw * maxYawRate * 0.05
-     * ⇒ mouseX = yaw * maxYawRate / (40 * synchedPropellerRot)
+     * 固定翼俯仰包线：只修改输入，不直接写 xRot。
+     *
+     * <p>SW 的 xRot 正方向是低头，因此 -xRot 为向上仰角。接近 max_pitch 时平滑削减抬头
+     * 输入；超过后按超出量在输入层加入低头修正，让 SW 自己把姿态拉回。
+     */
+    private static float applyFixedWingPitchEnvelope(VehicleEntity vehicle, float pitchCommand) {
+        if (vehicle.getVehicleType() != VehicleType.AIRPLANE) {
+            return pitchCommand;
+        }
+        double maxPitch = ServerConfig.FIXED_WING_MAX_PITCH.get();
+        if (maxPitch <= 1.0E-4D) {
+            return pitchCommand;
+        }
+        EngineInfo info = vehicle.getEngineInfo();
+        if (info instanceof EngineInfo.Aircraft aircraft) {
+            float nativeClamp = aircraft.getClampPitch();
+            // SW 默认 514f 表示没有硬上限；只采纳真正配置过的合理上限（如 AC-130H=40）。
+            if (nativeClamp > 0.0F && nativeClamp <= 90.0F) {
+                maxPitch = Math.min(maxPitch, nativeClamp);
+            }
+        }
+        double softZone = ServerConfig.FIXED_WING_PITCH_SOFT_ZONE.get();
+        double upPitch = -vehicle.getXRot();
+        double upCommand = -pitchCommand;
+
+        double remaining = maxPitch - upPitch;
+        double scale;
+        if (remaining <= 0.0D) {
+            scale = 0.0D;
+        } else if (softZone <= 1.0E-4D || remaining >= softZone) {
+            scale = 1.0D;
+        } else {
+            double t = Mth.clamp(remaining / softZone, 0.0D, 1.0D);
+            scale = t * t * (3.0D - 2.0D * t);
+        }
+        if (upCommand > 0.0D) {
+            upCommand *= scale;
+        }
+        if (ServerConfig.FIXED_WING_AUTO_PITCH_RETURN.get() && upPitch > maxPitch) {
+            double excess = Mth.clamp((upPitch - maxPitch) / Math.max(softZone, 1.0D), 0.0D, 1.0D);
+            upCommand -= excess;
+        }
+        upCommand = Mth.clamp(upCommand, -1.0D, 1.0D);
+        return (float) -upCommand;
+    }
+
+    /**
+     * 固定翼 A/D 偏航反解：aircraftEngine 每 tick 用 mouseMoveSpeedX 产生
+     * {@code yawSpeed * clamp(0.24 * speed * mouseX, ±yawLimit)} 的偏航。
+     * 目标仍是 {@code yaw * fixed_wing_yaw_rate * 0.05}，但受引擎原生 yawLimit
+     * （随速度/坡度变化）限制；不再用 setYRot 直接写状态。
+     */
+    private static double fixedWingMouseYaw(VehicleEntity vehicle, float yaw, double yawRate) {
+        if (vehicle.getVehicleType() != VehicleType.AIRPLANE || vehicle.onGround()) {
+            return 0.0D;
+        }
+        double speed = vehicle.getDeltaMovement().length();
+        if (speed <= 1.0E-4D || Math.abs(yaw) <= 1.0E-5F) {
+            return 0.0D;
+        }
+        float yawSpeed = 1.0F;
+        if (vehicle.getEngineInfo() instanceof EngineInfo.Aircraft aircraft) {
+            yawSpeed = aircraft.getYawSpeed();
+        }
+        if (yawSpeed <= 1.0E-4F) {
+            return 0.0D;
+        }
+        double yawLimit = 0.3D + 3.2D * Math.abs(fixedWingCalculateY(vehicle.getRoll()));
+        double desiredPerTick = yaw * yawRate * 0.05D;
+        double inner = Mth.clamp(desiredPerTick / yawSpeed, -yawLimit, yawLimit);
+        return inner / (0.24D * speed);
+    }
+
+    /**
+     * 固定翼引擎里 mouseMoveSpeedX 还会通过
+     * {@code -0.02 * (60-|roll|)/60 * mouseX * dot(velocity, view)} 耦合进滚转；
+     * 计算 deltaRot 时抵消它，鼠标滚转量保持不变。
+     */
+    private static double fixedWingMouseRollCoupling(VehicleEntity vehicle, double mouseYaw) {
+        if (vehicle.onGround()) {
+            return 0.0D;
+        }
+        double roll = Math.abs(vehicle.getRoll());
+        if (roll > 60.0D || mouseYaw == 0.0D) {
+            return 0.0D;
+        }
+        double forwardSpeed = vehicle.getDeltaMovement().dot(vehicle.getViewVector(1.0F));
+        return 0.02D * (60.0D - roll) / 60.0D * mouseYaw * forwardSpeed;
+    }
+
+    /** SW VectorTool.calculateY：把 roll 映射到 [-1,1]（用于固定翼 yawLimit）。 */
+    private static float fixedWingCalculateY(float roll) {
+        if (roll < -90.0F) {
+            return -(roll + 180.0F) / 90.0F;
+        }
+        if (roll <= 90.0F) {
+            return roll / 90.0F;
+        }
+        return (180.0F - roll) / 90.0F;
+    }
+
+    /**
+     * 直升机 A/D 偏航反解：aircraftEngine 之外的 helicopterEngine 每 tick 用
+     * {@code yawSpeed * clamp(propeller * (mouseX * airFactor + damageBias), -10, 10)}
+     * 产生偏航。反解时把 yawSpeed、地面/空中系数与损坏偏置都计入，保证不同机型
+     * （如 MI-28 yawSpeed=0.85）仍接近配置的 max_yaw_rate。
      */
     private static double helicopterMouseYaw(VehicleEntity vehicle, float yaw, double maxYawRate) {
         if (vehicle.getVehicleType() != VehicleType.HELICOPTER) {
             return 0.0D;
         }
-        double propeller = Math.max((double) vehicle.getSynchedPropellerRot(), 0.25D);
-        return yaw * (maxYawRate / 40.0D) / propeller;
+        double propeller = vehicle.getSynchedPropellerRot();
+        if (propeller <= 1.0E-4D || Math.abs(yaw) <= 1.0E-5F) {
+            return 0.0D;
+        }
+        float yawSpeed = 1.0F;
+        if (vehicle.getEngineInfo() instanceof EngineInfo.Helicopter helicopter) {
+            yawSpeed = helicopter.getYawSpeed();
+        }
+        if (yawSpeed <= 1.0E-4F) {
+            return 0.0D;
+        }
+        double airFactor = vehicle.onGround() ? 0.1D : 2.0D;
+        double damageBias = vehicle.getSubEngineDamaged() ? 25.0D * propeller : 0.0D;
+        double innerDesired = Mth.clamp(yaw * maxYawRate * 0.05D / yawSpeed, -10.0D, 10.0D);
+        return (innerDesired - damageBias) / (airFactor * propeller);
+    }
+
+    /** 直升机引擎里 mouseMoveSpeedX 的滚转耦合项（空中 0.25*propeller）。 */
+    private static double helicopterMouseRollCoupling(VehicleEntity vehicle, double mouseYaw) {
+        if (vehicle.onGround() || mouseYaw == 0.0D) {
+            return 0.0D;
+        }
+        return 0.25D * mouseYaw * vehicle.getSynchedPropellerRot();
     }
 
     @SubscribeEvent

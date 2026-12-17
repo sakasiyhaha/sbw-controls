@@ -4,7 +4,8 @@ import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
 import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.sakasiyhaha.sbwcontrol.SbwControl;
-import com.sakasiyhaha.sbwcontrol.camera.CameraPreset;
+import com.sakasiyhaha.sbwcontrol.camera.view.CameraAimMode;
+import com.sakasiyhaha.sbwcontrol.camera.view.CameraRollMode;
 import com.sakasiyhaha.sbwcontrol.config.ClientConfig;
 import com.sakasiyhaha.sbwcontrol.config.ServerConfig;
 import com.sakasiyhaha.sbwcontrol.control.ClientSupport;
@@ -53,37 +54,17 @@ public final class ClientCommands {
                         .then(Commands.literal("on").executes(context -> setCamera(context.getSource(), true)))
                         .then(Commands.literal("off").executes(context -> setCamera(context.getSource(), false)))
                         .then(Commands.literal("status").executes(context -> cameraStatus(context.getSource())))
-                        .then(Commands.literal("turnlag").then(Commands.argument("seconds",
-                                        DoubleArgumentType.doubleArg(0.0D, 0.6D))
-                                .executes(context -> setCameraDouble(context.getSource(),
-                                        DoubleArgumentType.getDouble(context, "seconds"),
-                                        ClientConfig.CAMERA_LEAD::set, "lead", "s"))))
-                        .then(Commands.literal("ads").then(Commands.argument("scale",
-                                        DoubleArgumentType.doubleArg(0.0D, 1.0D))
-                                .executes(context -> setCameraDouble(context.getSource(),
-                                        DoubleArgumentType.getDouble(context, "scale"),
-                                        ClientConfig.CAMERA_ADS_SCALE::set, "ads_scale", ""))))
-                        .then(Commands.literal("rollratio").then(Commands.argument("ratio",
-                                        DoubleArgumentType.doubleArg(0.0D, 1.5D))
-                                .executes(context -> setCameraDouble(context.getSource(),
-                                        DoubleArgumentType.getDouble(context, "ratio"),
-                                        ClientConfig.CAMERA_ROLL_RATIO::set, "roll_ratio", ""))))
-                        .then(Commands.literal("rolllag").then(Commands.argument("seconds",
-                                        DoubleArgumentType.doubleArg(0.0D, 0.5D))
-                                .executes(context -> setCameraDouble(context.getSource(),
-                                        DoubleArgumentType.getDouble(context, "seconds"),
-                                        ClientConfig.CAMERA_LAG_ROLL::set, "lag_roll", "s"))))
-                        .then(Commands.literal("lateral").then(Commands.argument("factor",
-                                        DoubleArgumentType.doubleArg(0.0D, 1.0D))
-                                .executes(context -> setCameraDouble(context.getSource(),
-                                        DoubleArgumentType.getDouble(context, "factor"),
-                                        ClientConfig.CAMERA_CENTER_LATERAL::set, "center_lateral", ""))))
                         .then(Commands.literal("adaptive").then(Commands.argument("gain",
                                         DoubleArgumentType.doubleArg(0.0D, 5.0D))
                                 .executes(context -> setCameraDouble(context.getSource(),
                                         DoubleArgumentType.getDouble(context, "gain"),
                                         ClientConfig.CAMERA_ADAPTIVE_GAIN::set, "adaptive_gain", ""))))
                         .then(Commands.literal("delta").executes(context -> applyDeltaPreset(context.getSource())))
+                        .then(Commands.literal("bf6").executes(context -> applyBf6Preset(context.getSource())))
+                        .then(Commands.literal("rollmode")
+                                .then(cameraRollModeNode("airplane", false))
+                                .then(cameraRollModeNode("helicopter", true)))
+                        .then(cameraAimModeNode())
                         .then(Commands.literal("poslag").then(Commands.argument("seconds",
                                         DoubleArgumentType.doubleArg(0.0D, 0.3D))
                                 .executes(context -> setCameraDouble(context.getSource(),
@@ -97,6 +78,43 @@ public final class ClientCommands {
                         .then(Commands.literal("off").executes(context -> setTelemetry(context.getSource(), false)))
                         .then(Commands.literal("status").executes(context -> telemetryStatus(context.getSource()))));
         event.getDispatcher().register(root);
+    }
+
+    private static LiteralArgumentBuilder<CommandSourceStack> cameraRollModeNode(String label, boolean helicopter) {
+        LiteralArgumentBuilder<CommandSourceStack> node = Commands.literal(label);
+        for (CameraRollMode mode : CameraRollMode.values()) {
+            node.then(Commands.literal(mode.name()).executes(context -> setCameraRollMode(
+                    context.getSource(), helicopter, mode)));
+        }
+        return node;
+    }
+
+    private static LiteralArgumentBuilder<CommandSourceStack> cameraAimModeNode() {
+        LiteralArgumentBuilder<CommandSourceStack> node = Commands.literal("aimmode");
+        for (CameraAimMode mode : CameraAimMode.values()) {
+            node.then(Commands.literal(mode.name()).executes(context -> setCameraAimMode(
+                    context.getSource(), mode)));
+        }
+        return node;
+    }
+
+    private static int setCameraRollMode(CommandSourceStack source, boolean helicopter, CameraRollMode mode) {
+        if (helicopter) {
+            ClientConfig.CAMERA_HELICOPTER_ROLL_FOLLOW_MODE.set(mode);
+        } else {
+            ClientConfig.CAMERA_ROLL_FOLLOW_MODE.set(mode);
+        }
+        ClientConfig.SPEC.save();
+        source.sendSuccess(() -> Component.literal("[sbwctl] rollmode "
+                + (helicopter ? "helicopter" : "airplane") + " = " + mode.name()), true);
+        return 1;
+    }
+
+    private static int setCameraAimMode(CommandSourceStack source, CameraAimMode mode) {
+        ClientConfig.CAMERA_AIM_MODE.set(mode);
+        ClientConfig.SPEC.save();
+        source.sendSuccess(() -> Component.literal("[sbwctl] aimmode = " + mode.name()), true);
+        return 1;
     }
 
     private static void addSchemeArgs(LiteralArgumentBuilder<CommandSourceStack> parent, boolean aircraft) {
@@ -189,35 +207,41 @@ public final class ClientCommands {
     }
 
     private static int applyDeltaPreset(CommandSourceStack source) {
-        ClientConfig.CAMERA_PRESET.set(com.sakasiyhaha.sbwcontrol.camera.CameraPreset.DELTA);
-        ClientConfig.CAMERA_LAG_YAW.set(0.08D);
-        ClientConfig.CAMERA_LAG_PITCH.set(0.06D);
-        ClientConfig.CAMERA_LEAD.set(0.12D);
-        ClientConfig.CAMERA_LAG_ROLL.set(0.10D);
-        ClientConfig.CAMERA_POSITION_LAG.set(0.07D);
-        ClientConfig.CAMERA_DISTANCE_GAIN.set(0.4D);
-        ClientConfig.CAMERA_ROLL_RATIO.set(1.0D);
-        ClientConfig.CAMERA_ADS_SCALE.set(1.0D);
-        ClientConfig.CAMERA_FOV_GAIN.set(0.1D);
-        ClientConfig.CAMERA_CENTER_LATERAL.set(1.0D);
-        ClientConfig.CAMERA_ADAPTIVE_GAIN.set(2.0D);
-        ClientConfig.CAMERA_TURN_LAG_INVERT.set(false);
-        ClientConfig.SPEC.save();
+        CameraReferencePresets.applyDelta();
         source.sendSuccess(() -> Component.literal(
-                "[sbwctl] Delta-style camera applied: preset=DELTA turnLag=0.12s posLag=0.07s rollLag=0.10s adaptive=2.0 distance=0.4 fov=0.1; "
-                        + "tune with /sbwctl camera status"), true);
+                "[sbwctl] Delta reference applied: roll=BODY, aim=CENTER, path=0.30, posLag=0.07s, adaptive=2.0, tpsFov=100, "
+                        + "channelYaw=8; tune with /sbwctl camera status"), true);
+        return 1;
+    }
+
+    private static int applyBf6Preset(CommandSourceStack source) {
+        CameraReferencePresets.applyBf6();
+        source.sendSuccess(() -> Component.literal(
+                "[sbwctl] BF6 reference applied: roll=HORIZON, aim=CENTER_STRICT, path=0.20, posLag=0.04s, adaptive=1.5, tpsFov=83, "
+                        + "channelYaw/Pitch=0; tune with /sbwctl camera status"), true);
         return 1;
     }
 
     private static int cameraStatus(CommandSourceStack source) {
         source.sendSuccess(() -> Component.literal(String.format(
-                "[sbwctl] camera preset=%s enabled=%s turnLag=%.2fs ads=%.2f rollRatio=%.2f rollLag=%.2fs lateral=%.0f%% posLag=%.2fs adaptive=%.2f lagYaw=%.2fs lagPitch=%.2fs",
-                ClientConfig.CAMERA_PRESET.get(), ClientConfig.CAMERA_ENABLED.get(),
-                ClientConfig.CAMERA_LEAD.get(), ClientConfig.CAMERA_ADS_SCALE.get(),
-                ClientConfig.CAMERA_ROLL_RATIO.get(), ClientConfig.CAMERA_LAG_ROLL.get(),
-                ClientConfig.CAMERA_CENTER_LATERAL.get() * 100.0D,
-                ClientConfig.CAMERA_POSITION_LAG.get(), ClientConfig.CAMERA_ADAPTIVE_GAIN.get(),
-                ClientConfig.CAMERA_LAG_YAW.get(), ClientConfig.CAMERA_LAG_PITCH.get())), false);
+                "[sbwctl] camera enabled=%s preset=%s view=%s/%s backend=%s aim=%s roll=%s/%s bank=%.2f(eff=%.2f/%.2f) path=%.2f fovGain=%.3f tpsFov=%.0f heliFov=%s posLag=%.2fs adaptive=%.2f",
+                ClientConfig.CAMERA_ENABLED.get(),
+                ClientConfig.CAMERA_PRESET.get(),
+                ClientConfig.CAMERA_AIRPLANE_VIEW_MODE.get().resolve(ClientConfig.CAMERA_GLOBAL_VIEW_MODE.get()).name(),
+                ClientConfig.CAMERA_HELICOPTER_VIEW_MODE.get().resolve(ClientConfig.CAMERA_GLOBAL_VIEW_MODE.get()).name(),
+                ClientConfig.CAMERA_FIXED_WING_BACKEND.get(),
+                ClientConfig.CAMERA_AIM_MODE.get(),
+                ClientConfig.CAMERA_ROLL_FOLLOW_MODE.get(),
+                ClientConfig.CAMERA_HELICOPTER_ROLL_FOLLOW_MODE.get(),
+                ClientConfig.CAMERA_BANK_FOLLOW.get(),
+                ClientConfig.CAMERA_ROLL_FOLLOW_MODE.get().resolve(ClientConfig.CAMERA_BANK_FOLLOW.get()),
+                ClientConfig.CAMERA_HELICOPTER_ROLL_FOLLOW_MODE.get().resolve(ClientConfig.CAMERA_BANK_FOLLOW.get()),
+                ClientConfig.CAMERA_PATH_BLEND.get(),
+                ClientConfig.CAMERA_FOV_GAIN.get(),
+                ClientConfig.CAMERA_TPS_FOV.get(),
+                ClientConfig.CAMERA_HELICOPTER_FOV_ENABLED.get(),
+                ClientConfig.CAMERA_POSITION_LAG.get(),
+                ClientConfig.CAMERA_ADAPTIVE_GAIN.get())), false);
         return 1;
     }
 

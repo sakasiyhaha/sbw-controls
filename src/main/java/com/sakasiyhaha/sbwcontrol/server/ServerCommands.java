@@ -72,8 +72,14 @@ public final class ServerCommands {
                 + Integer.toBinaryString(ServerControlHandler.allowedMask())
                 + " schemes=" + java.util.Arrays.toString(ControlScheme.values())
                 + " pitchScale=" + ServerConfig.PITCH_SCALE.get()
-                + " rollScale=" + ServerConfig.ROLL_SCALE.get()
+                + " fixedWingYawRate=" + ServerConfig.FIXED_WING_YAW_RATE.get() + " deg/s"
+                + " fixedWingRollScale=" + ServerConfig.FIXED_WING_ROLL_SCALE.get()
+                + " helicopterRollScale=" + ServerConfig.ROLL_SCALE.get()
                 + " maxYawRate=" + ServerConfig.MAX_YAW_RATE.get() + " deg/s"
+                + " autoSprint=" + ServerConfig.FIXED_WING_AUTO_SPRINT.get()
+                + " maxPitch=" + ServerConfig.FIXED_WING_MAX_PITCH.get() + " deg"
+                + " pitchSoftZone=" + ServerConfig.FIXED_WING_PITCH_SOFT_ZONE.get() + " deg"
+                + " autoPitchReturn=" + ServerConfig.FIXED_WING_AUTO_PITCH_RETURN.get()
                 + " timeout=" + ServerConfig.INPUT_TIMEOUT_TICKS.get()
                 + " activeInputs=" + ServerControlHandler.inputCount()), false);
         return 1;

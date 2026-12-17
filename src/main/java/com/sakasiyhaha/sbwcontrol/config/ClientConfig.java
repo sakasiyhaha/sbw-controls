@@ -3,6 +3,7 @@ package com.sakasiyhaha.sbwcontrol.config;
 import com.sakasiyhaha.sbwcontrol.camera.CameraPreset;
 import com.sakasiyhaha.sbwcontrol.camera.view.CameraAimMode;
 import com.sakasiyhaha.sbwcontrol.camera.view.CameraDistanceMode;
+import com.sakasiyhaha.sbwcontrol.camera.view.CameraRollMode;
 import com.sakasiyhaha.sbwcontrol.camera.view.CameraViewMode;
 import com.sakasiyhaha.sbwcontrol.camera.view.FixedWingCameraBackend;
 import com.sakasiyhaha.sbwcontrol.camera.view.VehicleViewMode;
@@ -91,6 +92,20 @@ public final class ClientConfig {
     public static final ForgeConfigSpec.DoubleValue CAMERA_LEAD;
     /** 速度 FOV 增益（0~0.5）。 */
     public static final ForgeConfigSpec.DoubleValue CAMERA_FOV_GAIN;
+    /** 第三人称飞行基础 FOV（度）；0 = 使用 Minecraft 当前 FOV。 */
+    public static final ForgeConfigSpec.DoubleValue CAMERA_TPS_FOV;
+    /** 是否把速度 FOV 同样应用到旋翼机（默认开启；关闭后旋翼机保持原 FOV）。 */
+    public static final ForgeConfigSpec.BooleanValue CAMERA_HELICOPTER_FOV_ENABLED;
+    /** 相机机位方向跟随速度矢量的比例（0=机头，1=纯速度矢量）。 */
+    public static final ForgeConfigSpec.DoubleValue CAMERA_PATH_BLEND;
+    /** 相机注视点沿飞行方向前移的距离（格，0=仍看机体中心）。 */
+    public static final ForgeConfigSpec.DoubleValue CAMERA_LOOK_AHEAD;
+    /** 动态相机滚转跟随比例（0=地平线稳定，1=完全随机体滚转）。 */
+    public static final ForgeConfigSpec.DoubleValue CAMERA_BANK_FOLLOW;
+    /** 固定翼动态相机滚转跟随模式：HORIZON / PARTIAL / BODY。 */
+    public static final ForgeConfigSpec.EnumValue<CameraRollMode> CAMERA_ROLL_FOLLOW_MODE;
+    /** 旋翼机动态相机滚转跟随模式：默认 HORIZON 保持既有行为。 */
+    public static final ForgeConfigSpec.EnumValue<CameraRollMode> CAMERA_HELICOPTER_ROLL_FOLLOW_MODE;
     /**
      * 转向滞后方向：false = 左偏航镜头偏右（转弯反方向滞后）；true = 反过来。
      * 方便不同相机/视野习惯下微调。
@@ -302,7 +317,7 @@ public final class ClientConfig {
                 .defineInRange("roll_helicopter_lag", 0.10, 0.0, 0.5);
         CAMERA_STICKY_ROLL_MODE = b.comment("Sticky roll event composition mode (calibration): 0=compensated, 1=direct, 2=reverse, 3=negative")
                 .defineInRange("sticky_roll_mode", 1, 0, 3);
-        CAMERA_STICKY_RIGID = b.comment("Fully rigid Sticky camera: no dynamic offsets, no springs, no position lag")
+        CAMERA_STICKY_RIGID = b.comment("Legacy rigid Sticky camera (no longer drives the active camera; still suppresses old FOV behavior when combined with roll_airplane_enabled)")
                 .define("sticky_rigid", false);
         CAMERA_LEAD = b.comment("Turn lag in seconds: camera offset = angular rate (deg/s) * this value, so turning left makes the camera trail to the right (0~0.6)")
                 .defineInRange("lead", 0.22, 0.0, 0.6);
@@ -310,8 +325,22 @@ public final class ClientConfig {
                 .define("turn_lag_invert", false);
         CAMERA_TURN_LAG_INVERT_PITCH = b.comment("Invert vertical (pitch) turn-lag direction")
                 .define("turn_lag_invert_pitch", false);
-        CAMERA_FOV_GAIN = b.comment("Speed based FOV gain (0~0.5)")
+        CAMERA_FOV_GAIN = b.comment("Speed based FOV gain (0~0.5); fixed-wing and rotorcraft when helicopter_fov_enabled=true")
                 .defineInRange("fov_gain", 0.10, 0.0, 0.5);
+        CAMERA_TPS_FOV = b.comment("Third-person flight base FOV in degrees; 0 = use the Minecraft FOV setting")
+                .defineInRange("tps_fov", 0.0D, 0.0D, 130.0D);
+        CAMERA_HELICOPTER_FOV_ENABLED = b.comment("Apply third-person FOV (tps_fov + speed FOV) to rotorcraft as well (default false = keep old/stock rotorcraft FOV)")
+                .define("helicopter_fov_enabled", false);
+        CAMERA_PATH_BLEND = b.comment("Dynamic fixed-wing camera boom: blend from body forward (0) to velocity vector (1)")
+                .defineInRange("path_blend", 0.35, 0.0, 1.0);
+        CAMERA_LOOK_AHEAD = b.comment("Dynamic fixed-wing camera look target offset along flight direction, in blocks (0 = aircraft center)")
+                .defineInRange("look_ahead", 0.0, 0.0, 8.0);
+        CAMERA_BANK_FOLLOW = b.comment("Dynamic camera roll follow ratio used by PARTIAL mode, for fixed-wing and rotorcraft (0 = horizon stable, 1 = full body roll)")
+                .defineInRange("bank_follow", 0.35, 0.0, 1.0);
+        CAMERA_ROLL_FOLLOW_MODE = b.comment("Dynamic fixed-wing camera roll follow mode: HORIZON = BF6-style horizon stable, PARTIAL = use bank_follow, BODY = Delta-style full body roll")
+                .defineEnum("roll_follow_mode", CameraRollMode.PARTIAL);
+        CAMERA_HELICOPTER_ROLL_FOLLOW_MODE = b.comment("Dynamic rotorcraft camera roll follow mode: HORIZON (default, keeps stock-like horizon), PARTIAL = use bank_follow, BODY = full body roll")
+                .defineEnum("helicopter_roll_follow_mode", CameraRollMode.HORIZON);
         CAMERA_CENTER_LATERAL = b.comment("Center the third-person camera on the aircraft centerline (1 = center, 0 = keep vehicle's stock lateral offset)")
                 .defineInRange("center_lateral", 1.0, 0.0, 1.0);
         CAMERA_POSITION_LAG = b.comment("Spring-arm camera position lag in seconds: camera offset around the aircraft trails when yawing/rolling (0~0.3)")
@@ -346,11 +375,11 @@ public final class ClientConfig {
                 .define("camera_invert_yaw", false);
         CAMERA_INVERT_ROLL = b.comment("Invert the camera RollChannel movement")
                 .define("camera_invert_roll", false);
-        CAMERA_FOLLOW_HARD_ROTATION = b.comment("Follow mode hard rotation: lock the camera level with the aircraft")
+        CAMERA_FOLLOW_HARD_ROTATION = b.comment("Follow mode hard rotation: lock the camera to the aircraft body axes; false lets CENTER/PARALLEL aim apply")
                 .define("follow_hard_rotation", true);
-        CAMERA_HARD_FOLLOW_HEIGHT = b.comment("Fixed-wing hard-follow camera height offset in blocks")
+        CAMERA_HARD_FOLLOW_HEIGHT = b.comment("Fixed-wing SW_OVERRIDE hard-follow camera height offset in blocks (not used by INDEPENDENT or rotorcraft)")
                 .defineInRange("hard_follow_height", 1.0, 0.0, 6.0);
-        CAMERA_AIM_MODE = b.comment("Camera aim mode: CENTER looks at the aircraft center; PARALLEL keeps the body axis")
+        CAMERA_AIM_MODE = b.comment("Camera aim mode: CENTER = center + input offsets; CENTER_STRICT = strict center; PARALLEL = body axis (dynamic channel yaw/pitch ignored)")
                 .defineEnum("aim_mode", CameraAimMode.CENTER);
         CAMERA_FIXED_WING_BACKEND = b.comment("Fixed-wing camera position backend")
                 .defineEnum("fixed_wing_backend", FixedWingCameraBackend.INDEPENDENT);

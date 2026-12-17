@@ -1,6 +1,8 @@
 package com.sakasiyhaha.sbwcontrol.mixin;
 
 import com.atsuishio.superbwarfare.entity.vehicle.base.VehicleEntity;
+import com.atsuishio.superbwarfare.data.gun.GunData;
+import com.atsuishio.superbwarfare.data.StringOrVec3;
 import com.sakasiyhaha.sbwcontrol.server.ServerControlHandler;
 import net.minecraft.world.phys.Vec3;
 import org.spongepowered.asm.mixin.Mixin;
@@ -31,6 +33,18 @@ public abstract class VehicleShootVecMixin {
         VehicleEntity self = (VehicleEntity) (Object) this;
         if (self.level().isClientSide()) {
             return;
+        }
+        // 炸弹/按速度投放的武器（ShootPos.Directions = "DeltaMovement"/"Bomb"）
+        // 原生方向由飞行速度/弹道决定，不能被中心瞄准的机头方向覆盖。
+        GunData gunData = self.getGunData(weaponName);
+        if (gunData != null) {
+            StringOrVec3 fireDirection = gunData.fireDirection();
+            if (fireDirection != null && fireDirection.isString()) {
+                String direction = fireDirection.getString();
+                if ("DeltaMovement".equals(direction) || "Bomb".equals(direction)) {
+                    return;
+                }
+            }
         }
         Vec3 direction = ServerControlHandler.centerAimDirection(self.getId());
         if (direction != null) {

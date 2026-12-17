@@ -3,6 +3,7 @@ package com.sakasiyhaha.sbwcontrol.client;
 import com.sakasiyhaha.sbwcontrol.camera.dynamic.CameraDistanceController;
 import com.sakasiyhaha.sbwcontrol.camera.view.CameraAimMode;
 import com.sakasiyhaha.sbwcontrol.camera.view.CameraDistanceMode;
+import com.sakasiyhaha.sbwcontrol.camera.view.CameraRollMode;
 import com.sakasiyhaha.sbwcontrol.camera.view.CameraViewMode;
 import com.sakasiyhaha.sbwcontrol.camera.view.FixedWingCameraBackend;
 import com.sakasiyhaha.sbwcontrol.camera.view.VehicleViewMode;
@@ -58,6 +59,7 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
     private enum ViewTab {
         MODE("mode"),
         DYNAMIC("dynamic"),
+        BATTLEFIELD("battlefield"),
         DISTANCE("distance");
 
         final String key;
@@ -67,8 +69,20 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
         }
     }
 
+    private enum ServerTab {
+        GENERAL("general"),
+        FLIGHT("flight");
+
+        final String key;
+
+        ServerTab(String key) {
+            this.key = key;
+        }
+    }
+
     private Tab tab = Tab.CONTROL;
     private ViewTab viewTab = ViewTab.MODE;
+    private ServerTab serverTab = ServerTab.GENERAL;
     private EnumButton<ControlScheme> aircraftSchemeButton;
     private EnumButton<ControlScheme> helicopterSchemeButton;
     private EnumButton<AxisSource> customPitchButton;
@@ -92,6 +106,14 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
             return;
         }
         viewTab = target;
+        rebuildWidgets();
+    }
+
+    private void switchServerTab(ServerTab target) {
+        if (serverTab == target) {
+            return;
+        }
+        serverTab = target;
         rebuildWidgets();
     }
 
@@ -132,6 +154,23 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
                                 b -> switchViewTab(target))
                         .bounds(subX, subY, subW, 18).build();
                 button.active = viewTab != target;
+                addRenderableWidget(button);
+                subX += subW + subGap;
+            }
+            contentTop = 74;
+        } else if (tab == Tab.SERVER) {
+            int subW = 80;
+            int subGap = 4;
+            int subTotal = ServerTab.values().length * subW + (ServerTab.values().length - 1) * subGap;
+            int subX = cx - subTotal / 2;
+            int subY = 49;
+            for (ServerTab value : ServerTab.values()) {
+                final ServerTab target = value;
+                Button button = Button.builder(
+                                Component.translatable("screen.sbwcontrol.servertab." + value.key),
+                                b -> switchServerTab(target))
+                        .bounds(subX, subY, subW, 18).build();
+                button.active = serverTab != target;
                 addRenderableWidget(button);
                 subX += subW + subGap;
             }
@@ -211,6 +250,7 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
         switch (viewTab) {
             case MODE -> buildViewMode(cx, row);
             case DYNAMIC -> buildViewDynamic(cx, row);
+            case BATTLEFIELD -> buildViewBattlefield(cx, row);
             case DISTANCE -> buildViewDistance(cx, row);
         }
     }
@@ -220,45 +260,76 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
         int right = cx + 5;
         int w = 150;
         int step = 20;
+        CameraViewMode global = ClientConfig.CAMERA_GLOBAL_VIEW_MODE.get();
+        CameraViewMode airplane = ClientConfig.CAMERA_AIRPLANE_VIEW_MODE.get().resolve(global);
+        CameraViewMode helicopter = ClientConfig.CAMERA_HELICOPTER_VIEW_MODE.get().resolve(global);
+        boolean anyFollow = airplane == CameraViewMode.CENTERED_FOLLOW
+                || helicopter == CameraViewMode.CENTERED_FOLLOW;
+        boolean anyDynamic = airplane == CameraViewMode.CENTERED_DYNAMIC
+                || helicopter == CameraViewMode.CENTERED_DYNAMIC;
+        boolean hardFollow = ClientConfig.CAMERA_FOLLOW_HARD_ROTATION.get();
+        boolean aimRelevant = anyDynamic || (anyFollow && !hardFollow);
+        FixedWingCameraBackend backend = ClientConfig.CAMERA_FIXED_WING_BACKEND.get();
+        boolean backendRelevant = airplane != CameraViewMode.NATIVE;
+        boolean independentUsed = airplane != CameraViewMode.NATIVE
+                && backend == FixedWingCameraBackend.INDEPENDENT;
+        boolean swOverrideFollowHeightUsed = airplane == CameraViewMode.CENTERED_FOLLOW
+                && backend == FixedWingCameraBackend.SW_OVERRIDE
+                && hardFollow;
 
         addRenderableWidget(new EnumButton<>(left, row, w, 20,
                 Component.translatable("screen.sbwcontrol.global_tps_view"),
                 ClientConfig.CAMERA_GLOBAL_VIEW_MODE.get(), CameraViewMode.values(),
-                ClientConfig.CAMERA_GLOBAL_VIEW_MODE::set, SbwConfigScreen::viewModeName));
+                value -> {
+                    ClientConfig.CAMERA_GLOBAL_VIEW_MODE.set(value);
+                    rebuildCameraWidgets();
+                }, SbwConfigScreen::viewModeName));
 
         addRenderableWidget(new EnumButton<>(left, row + step, w, 20,
                 Component.translatable("screen.sbwcontrol.airplane_tps_view"),
                 ClientConfig.CAMERA_AIRPLANE_VIEW_MODE.get(), VehicleViewMode.values(),
-                ClientConfig.CAMERA_AIRPLANE_VIEW_MODE::set, SbwConfigScreen::vehicleViewModeName));
+                value -> {
+                    ClientConfig.CAMERA_AIRPLANE_VIEW_MODE.set(value);
+                    rebuildCameraWidgets();
+                }, SbwConfigScreen::vehicleViewModeName));
 
         addRenderableWidget(new EnumButton<>(left, row + step * 2, w, 20,
                 Component.translatable("screen.sbwcontrol.helicopter_tps_view"),
                 ClientConfig.CAMERA_HELICOPTER_VIEW_MODE.get(), VehicleViewMode.values(),
-                ClientConfig.CAMERA_HELICOPTER_VIEW_MODE::set, SbwConfigScreen::vehicleViewModeName));
+                value -> {
+                    ClientConfig.CAMERA_HELICOPTER_VIEW_MODE.set(value);
+                    rebuildCameraWidgets();
+                }, SbwConfigScreen::vehicleViewModeName));
 
-        addRenderableWidget(new EnumButton<>(left, row + step * 3, w, 20,
+        addRenderableWidget(disableIf(new EnumButton<>(left, row + step * 3, w, 20,
                 Component.translatable("screen.sbwcontrol.fixed_wing_backend"),
                 ClientConfig.CAMERA_FIXED_WING_BACKEND.get(), FixedWingCameraBackend.values(),
-                ClientConfig.CAMERA_FIXED_WING_BACKEND::set, SbwConfigScreen::fixedWingBackendName));
+                value -> {
+                    ClientConfig.CAMERA_FIXED_WING_BACKEND.set(value);
+                    rebuildCameraWidgets();
+                }, SbwConfigScreen::fixedWingBackendName), !backendRelevant));
 
         addRenderableWidget(toggle(right, row, w, "screen.sbwcontrol.follow_hard_rotation",
                 ClientConfig.CAMERA_FOLLOW_HARD_ROTATION::get,
-                ClientConfig.CAMERA_FOLLOW_HARD_ROTATION::set));
-        addRenderableWidget(slider(right, row + step, w, "screen.sbwcontrol.hard_follow_height",
+                value -> {
+                    ClientConfig.CAMERA_FOLLOW_HARD_ROTATION.set(value);
+                    rebuildCameraWidgets();
+                }));
+        addRenderableWidget(disableIf(slider(right, row + step, w, "screen.sbwcontrol.hard_follow_height",
                 0.0D, 6.0D, ClientConfig.CAMERA_HARD_FOLLOW_HEIGHT.get(),
-                ClientConfig.CAMERA_HARD_FOLLOW_HEIGHT::set, metric()));
+                ClientConfig.CAMERA_HARD_FOLLOW_HEIGHT::set, metric()), !swOverrideFollowHeightUsed));
 
-        addRenderableWidget(new EnumButton<>(right, row + step * 2, w, 20,
+        addRenderableWidget(disableIf(new EnumButton<>(right, row + step * 2, w, 20,
                 Component.translatable("screen.sbwcontrol.aim_mode"),
                 ClientConfig.CAMERA_AIM_MODE.get(), CameraAimMode.values(),
-                ClientConfig.CAMERA_AIM_MODE::set, SbwConfigScreen::aimModeName));
+                ClientConfig.CAMERA_AIM_MODE::set, SbwConfigScreen::aimModeName), !aimRelevant));
 
-        addRenderableWidget(slider(right, row + step * 3, w, "screen.sbwcontrol.fixed_wing_distance",
+        addRenderableWidget(disableIf(slider(right, row + step * 3, w, "screen.sbwcontrol.fixed_wing_distance",
                 4.0D, 80.0D, ClientConfig.CAMERA_FIXED_WING_DISTANCE.get(),
-                ClientConfig.CAMERA_FIXED_WING_DISTANCE::set, metric()));
-        addRenderableWidget(slider(right, row + step * 4, w, "screen.sbwcontrol.fixed_wing_height",
+                ClientConfig.CAMERA_FIXED_WING_DISTANCE::set, metric()), !independentUsed));
+        addRenderableWidget(disableIf(slider(right, row + step * 4, w, "screen.sbwcontrol.fixed_wing_height",
                 0.0D, 12.0D, ClientConfig.CAMERA_FIXED_WING_HEIGHT.get(),
-                ClientConfig.CAMERA_FIXED_WING_HEIGHT::set, metric()));
+                ClientConfig.CAMERA_FIXED_WING_HEIGHT::set, metric()), !independentUsed));
     }
 
     private void buildViewDynamic(int cx, int row) {
@@ -267,19 +338,21 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
         int w = 150;
         int step = 20;
         boolean enabled = hasDynamicView();
+        boolean yawPitchChannelUsed = enabled
+                && ClientConfig.CAMERA_AIM_MODE.get() == CameraAimMode.CENTER;
 
         addRenderableWidget(disableIf(slider(left, row, w, "screen.sbwcontrol.channel_yaw_gain",
                 -8.0D, 8.0D, ClientConfig.CAMERA_CHANNEL_YAW_GAIN.get(),
-                ClientConfig.CAMERA_CHANNEL_YAW_GAIN::set, deg()), !enabled));
+                ClientConfig.CAMERA_CHANNEL_YAW_GAIN::set, deg()), !yawPitchChannelUsed));
         addRenderableWidget(disableIf(slider(left, row + step, w, "screen.sbwcontrol.channel_yaw_lag",
                 0.0D, 0.5D, ClientConfig.CAMERA_CHANNEL_YAW_LAG.get(),
-                ClientConfig.CAMERA_CHANNEL_YAW_LAG::set, sec()), !enabled));
+                ClientConfig.CAMERA_CHANNEL_YAW_LAG::set, sec()), !yawPitchChannelUsed));
         addRenderableWidget(disableIf(slider(left, row + step * 2, w, "screen.sbwcontrol.channel_pitch_gain",
                 -8.0D, 8.0D, ClientConfig.CAMERA_CHANNEL_PITCH_GAIN.get(),
-                ClientConfig.CAMERA_CHANNEL_PITCH_GAIN::set, deg()), !enabled));
+                ClientConfig.CAMERA_CHANNEL_PITCH_GAIN::set, deg()), !yawPitchChannelUsed));
         addRenderableWidget(disableIf(slider(left, row + step * 3, w, "screen.sbwcontrol.channel_pitch_lag",
                 0.0D, 0.5D, ClientConfig.CAMERA_CHANNEL_PITCH_LAG.get(),
-                ClientConfig.CAMERA_CHANNEL_PITCH_LAG::set, sec()), !enabled));
+                ClientConfig.CAMERA_CHANNEL_PITCH_LAG::set, sec()), !yawPitchChannelUsed));
         addRenderableWidget(disableIf(slider(left, row + step * 4, w, "screen.sbwcontrol.spring_damping",
                 0.5D, 1.5D, ClientConfig.CAMERA_SPRING_DAMPING.get(),
                 ClientConfig.CAMERA_SPRING_DAMPING::set, num()), !enabled));
@@ -291,11 +364,82 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
                 0.0D, 0.5D, ClientConfig.CAMERA_CHANNEL_ROLL_LAG.get(),
                 ClientConfig.CAMERA_CHANNEL_ROLL_LAG::set, sec()), !enabled));
         addRenderableWidget(disableIf(toggle(right, row + step * 2, w, "screen.sbwcontrol.camera_invert_yaw",
-                ClientConfig.CAMERA_INVERT_YAW::get, ClientConfig.CAMERA_INVERT_YAW::set), !enabled));
+                ClientConfig.CAMERA_INVERT_YAW::get, ClientConfig.CAMERA_INVERT_YAW::set), !yawPitchChannelUsed));
         addRenderableWidget(disableIf(toggle(right, row + step * 3, w, "screen.sbwcontrol.camera_invert_roll",
                 ClientConfig.CAMERA_INVERT_ROLL::get, ClientConfig.CAMERA_INVERT_ROLL::set), !enabled));
         addRenderableWidget(disableIf(toggle(right, row + step * 4, w, "screen.sbwcontrol.camera_invert_pitch",
-                ClientConfig.CAMERA_INVERT_PITCH::get, ClientConfig.CAMERA_INVERT_PITCH::set), !enabled));
+                ClientConfig.CAMERA_INVERT_PITCH::get, ClientConfig.CAMERA_INVERT_PITCH::set), !yawPitchChannelUsed));
+    }
+
+    private void buildViewBattlefield(int cx, int row) {
+        int left = cx - 155;
+        int right = cx + 5;
+        int w = 150;
+        int step = 20;
+        boolean enabled = hasDynamicView();
+        boolean fovEnabled = hasCenteredView();
+        boolean airplaneDynamic = hasAirplaneDynamicView();
+        boolean helicopterDynamic = hasHelicopterDynamicView();
+        boolean fixedWingIndependentDynamic = airplaneDynamic
+                && ClientConfig.CAMERA_FIXED_WING_BACKEND.get() == FixedWingCameraBackend.INDEPENDENT;
+        boolean helicopterFovRelevant = ClientConfig.CAMERA_HELICOPTER_VIEW_MODE.get()
+                .resolve(ClientConfig.CAMERA_GLOBAL_VIEW_MODE.get()) != CameraViewMode.NATIVE;
+        boolean partialBankUsed = (airplaneDynamic
+                && ClientConfig.CAMERA_ROLL_FOLLOW_MODE.get() == CameraRollMode.PARTIAL)
+                || (helicopterDynamic
+                && ClientConfig.CAMERA_HELICOPTER_ROLL_FOLLOW_MODE.get() == CameraRollMode.PARTIAL);
+        boolean lookAheadUsed = airplaneDynamic
+                && ClientConfig.CAMERA_AIM_MODE.get() != CameraAimMode.PARALLEL;
+
+        addRenderableWidget(disableIf(slider(left, row, w, "screen.sbwcontrol.path_blend",
+                0.0D, 1.0D, ClientConfig.CAMERA_PATH_BLEND.get(),
+                ClientConfig.CAMERA_PATH_BLEND::set, num()), !airplaneDynamic));
+        addRenderableWidget(disableIf(slider(left, row + step, w, "screen.sbwcontrol.look_ahead",
+                0.0D, 8.0D, ClientConfig.CAMERA_LOOK_AHEAD.get(),
+                ClientConfig.CAMERA_LOOK_AHEAD::set, metric()), !lookAheadUsed));
+        addRenderableWidget(disableIf(slider(left, row + step * 2, w, "screen.sbwcontrol.bank_follow",
+                0.0D, 1.0D, ClientConfig.CAMERA_BANK_FOLLOW.get(),
+                ClientConfig.CAMERA_BANK_FOLLOW::set, num()),
+                !partialBankUsed));
+        addRenderableWidget(disableIf(slider(left, row + step * 3, w, "screen.sbwcontrol.tps_fov",
+                0.0D, 130.0D, ClientConfig.CAMERA_TPS_FOV.get(),
+                ClientConfig.CAMERA_TPS_FOV::set,
+                value -> value < 0.05D ? "MC" : String.format("%.0f°", value)), !fovEnabled));
+        addRenderableWidget(Button.builder(
+                        Component.translatable("screen.sbwcontrol.apply_bf6"),
+                        b -> applyCameraReference(true))
+                .bounds(left, row + step * 4, w, 20).build());
+        addRenderableWidget(Button.builder(
+                        Component.translatable("screen.sbwcontrol.apply_delta"),
+                        b -> applyCameraReference(false))
+                .bounds(left, row + step * 5, w, 20).build());
+
+        addRenderableWidget(disableIf(slider(right, row, w, "screen.sbwcontrol.position_lag",
+                0.0D, 0.3D, ClientConfig.CAMERA_POSITION_LAG.get(),
+                ClientConfig.CAMERA_POSITION_LAG::set, sec()), !fixedWingIndependentDynamic));
+        addRenderableWidget(disableIf(slider(right, row + step, w, "screen.sbwcontrol.fov_gain",
+                0.0D, 0.5D, ClientConfig.CAMERA_FOV_GAIN.get(),
+                ClientConfig.CAMERA_FOV_GAIN::set,
+                value -> String.format("%.0f%%", value * 100.0D)), !fovEnabled));
+        addRenderableWidget(disableIf(new EnumButton<>(right, row + step * 2, w, 20,
+                Component.translatable("screen.sbwcontrol.roll_follow_mode"),
+                ClientConfig.CAMERA_ROLL_FOLLOW_MODE.get(), CameraRollMode.values(),
+                value -> {
+                    ClientConfig.CAMERA_ROLL_FOLLOW_MODE.set(value);
+                    rebuildCameraWidgets();
+                },
+                SbwConfigScreen::rollFollowModeName), !airplaneDynamic));
+        addRenderableWidget(disableIf(new EnumButton<>(right, row + step * 3, w, 20,
+                Component.translatable("screen.sbwcontrol.helicopter_roll_follow_mode"),
+                ClientConfig.CAMERA_HELICOPTER_ROLL_FOLLOW_MODE.get(), CameraRollMode.values(),
+                value -> {
+                    ClientConfig.CAMERA_HELICOPTER_ROLL_FOLLOW_MODE.set(value);
+                    rebuildCameraWidgets();
+                },
+                SbwConfigScreen::rollFollowModeName), !helicopterDynamic));
+        addRenderableWidget(disableIf(toggle(right, row + step * 4, w, "screen.sbwcontrol.helicopter_fov_enabled",
+                ClientConfig.CAMERA_HELICOPTER_FOV_ENABLED::get,
+                ClientConfig.CAMERA_HELICOPTER_FOV_ENABLED::set), !helicopterFovRelevant));
     }
 
     private void buildViewDistance(int cx, int row) {
@@ -340,10 +484,38 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
                 ClientConfig.CAMERA_DISTANCE_SMOOTH::set, sec()), !enabled));
     }
 
+    /**
+     * 应用 BF6 / Delta Force 参考配置。只改相机手感相关的激活项，保留距离/高度、
+     * 后端、输入控制等用户配置；应用后可在当前页继续微调。
+     */
+    private void applyCameraReference(boolean bf6) {
+        if (bf6) {
+            CameraReferencePresets.applyBf6();
+        } else {
+            CameraReferencePresets.applyDelta();
+        }
+        if (minecraft != null && minecraft.player != null) {
+            minecraft.player.displayClientMessage(Component.translatable(
+                    "sbwcontrol.message.camera_reference",
+                    Component.translatable(bf6 ? "screen.sbwcontrol.apply_bf6" : "screen.sbwcontrol.apply_delta")), true);
+        }
+        rebuildCameraWidgets();
+    }
+
     private boolean hasDynamicView() {
         CameraViewMode global = ClientConfig.CAMERA_GLOBAL_VIEW_MODE.get();
         return ClientConfig.CAMERA_AIRPLANE_VIEW_MODE.get().resolve(global) == CameraViewMode.CENTERED_DYNAMIC
                 || ClientConfig.CAMERA_HELICOPTER_VIEW_MODE.get().resolve(global) == CameraViewMode.CENTERED_DYNAMIC;
+    }
+
+    private boolean hasAirplaneDynamicView() {
+        CameraViewMode global = ClientConfig.CAMERA_GLOBAL_VIEW_MODE.get();
+        return ClientConfig.CAMERA_AIRPLANE_VIEW_MODE.get().resolve(global) == CameraViewMode.CENTERED_DYNAMIC;
+    }
+
+    private boolean hasHelicopterDynamicView() {
+        CameraViewMode global = ClientConfig.CAMERA_GLOBAL_VIEW_MODE.get();
+        return ClientConfig.CAMERA_HELICOPTER_VIEW_MODE.get().resolve(global) == CameraViewMode.CENTERED_DYNAMIC;
     }
 
     private boolean hasCenteredView() {
@@ -355,6 +527,23 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
     private static <T extends net.minecraft.client.gui.components.AbstractWidget> T disableIf(T widget, boolean disabled) {
         widget.active = !disabled;
         return widget;
+    }
+
+    /**
+     * 相机页控件重建：延后到下一 tick 并清焦点，避免鼠标点击重建后旧按钮仍持焦点，
+     * Enter/Space 二次触发旧回调。
+     */
+    private void rebuildCameraWidgets() {
+        setFocused(null);
+        if (minecraft != null) {
+            minecraft.execute(() -> {
+                if (minecraft.screen == this) {
+                    rebuildWidgets();
+                }
+            });
+        } else {
+            rebuildWidgets();
+        }
     }
 
     private void buildInput(int cx, int row) {
@@ -410,15 +599,12 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
             addRenderableWidget(hint);
             return;
         }
+        if (serverTab == ServerTab.FLIGHT) {
+            buildServerFlight(cx, row);
+            return;
+        }
 
-        addRenderableWidget(slider(left, row, w, "screen.sbwcontrol.max_yaw_rate",
-                0.0, 180.0, ServerConfig.MAX_YAW_RATE.get(),
-                ServerConfig.MAX_YAW_RATE::set, value -> String.format("%.0f°/s", value)));
-        addRenderableWidget(slider(left, row + step, w, "screen.sbwcontrol.pitch_scale",
-                0.1, 64.0, ServerConfig.PITCH_SCALE.get(), ServerConfig.PITCH_SCALE::set, num()));
-        addRenderableWidget(slider(left, row + step * 2, w, "screen.sbwcontrol.roll_scale",
-                0.1, 20.0, ServerConfig.ROLL_SCALE.get(), ServerConfig.ROLL_SCALE::set, num()));
-        addRenderableWidget(slider(left, row + step * 3, w, "screen.sbwcontrol.input_timeout",
+        addRenderableWidget(slider(left, row, w, "screen.sbwcontrol.input_timeout",
                 1, 100, ServerConfig.INPUT_TIMEOUT_TICKS.get(),
                 value -> ServerConfig.INPUT_TIMEOUT_TICKS.set((int) Math.round(value)),
                 value -> String.format("%.0f", value)));
@@ -435,6 +621,39 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
                 ServerConfig.APPLY_HELICOPTER::get, ServerConfig.APPLY_HELICOPTER::set));
         addRenderableWidget(toggle(right, row + step * 5, w, "screen.sbwcontrol.log_apply",
                 ServerConfig.LOG_APPLY::get, ServerConfig.LOG_APPLY::set));
+    }
+
+    private void buildServerFlight(int cx, int row) {
+        int left = cx - 155;
+        int right = cx + 5;
+        int w = 150;
+        int step = 20;
+
+        addRenderableWidget(slider(left, row, w, "screen.sbwcontrol.fixed_wing_yaw_rate",
+                0.0, 180.0, ServerConfig.FIXED_WING_YAW_RATE.get(),
+                ServerConfig.FIXED_WING_YAW_RATE::set, value -> String.format("%.0f°/s", value)));
+        addRenderableWidget(slider(left, row + step, w, "screen.sbwcontrol.fixed_wing_roll_scale",
+                0.1, 20.0, ServerConfig.FIXED_WING_ROLL_SCALE.get(),
+                ServerConfig.FIXED_WING_ROLL_SCALE::set, num()));
+        addRenderableWidget(slider(left, row + step * 2, w, "screen.sbwcontrol.helicopter_yaw_rate",
+                0.0, 180.0, ServerConfig.MAX_YAW_RATE.get(),
+                ServerConfig.MAX_YAW_RATE::set, value -> String.format("%.0f°/s", value)));
+        addRenderableWidget(slider(left, row + step * 3, w, "screen.sbwcontrol.helicopter_roll_scale",
+                0.1, 20.0, ServerConfig.ROLL_SCALE.get(),
+                ServerConfig.ROLL_SCALE::set, num()));
+        addRenderableWidget(slider(left, row + step * 4, w, "screen.sbwcontrol.pitch_scale",
+                0.1, 64.0, ServerConfig.PITCH_SCALE.get(), ServerConfig.PITCH_SCALE::set, num()));
+
+        addRenderableWidget(slider(right, row, w, "screen.sbwcontrol.fixed_wing_max_pitch",
+                0.0, 90.0, ServerConfig.FIXED_WING_MAX_PITCH.get(),
+                ServerConfig.FIXED_WING_MAX_PITCH::set, value -> String.format("%.0f°", value)));
+        addRenderableWidget(slider(right, row + step, w, "screen.sbwcontrol.fixed_wing_pitch_soft_zone",
+                0.0, 30.0, ServerConfig.FIXED_WING_PITCH_SOFT_ZONE.get(),
+                ServerConfig.FIXED_WING_PITCH_SOFT_ZONE::set, value -> String.format("%.0f°", value)));
+        addRenderableWidget(toggle(right, row + step * 2, w, "screen.sbwcontrol.fixed_wing_auto_sprint",
+                ServerConfig.FIXED_WING_AUTO_SPRINT::get, ServerConfig.FIXED_WING_AUTO_SPRINT::set));
+        addRenderableWidget(toggle(right, row + step * 3, w, "screen.sbwcontrol.fixed_wing_auto_pitch_return",
+                ServerConfig.FIXED_WING_AUTO_PITCH_RETURN::get, ServerConfig.FIXED_WING_AUTO_PITCH_RETURN::set));
     }
 
     private void buildDiagnostics(int cx, int row) {
@@ -491,8 +710,18 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
                         ClientConfig.CAMERA_INVERT_PITCH.set(false);
                         ClientConfig.CAMERA_SPRING_DAMPING.set(0.90D);
                     }
-                    case DISTANCE -> {
-                        ClientConfig.CAMERA_DISTANCE_MODE.set(CameraDistanceMode.EXTRA);
+                    case BATTLEFIELD -> {
+                        ClientConfig.CAMERA_PATH_BLEND.set(0.35D);
+                        ClientConfig.CAMERA_LOOK_AHEAD.set(0.0D);
+                        ClientConfig.CAMERA_BANK_FOLLOW.set(0.35D);
+                        ClientConfig.CAMERA_ROLL_FOLLOW_MODE.set(CameraRollMode.PARTIAL);
+                        ClientConfig.CAMERA_HELICOPTER_ROLL_FOLLOW_MODE.set(CameraRollMode.HORIZON);
+                        ClientConfig.CAMERA_POSITION_LAG.set(0.08D);
+                        ClientConfig.CAMERA_FOV_GAIN.set(0.10D);
+                        ClientConfig.CAMERA_TPS_FOV.set(0.0D);
+                        ClientConfig.CAMERA_HELICOPTER_FOV_ENABLED.set(false);
+                    }
+                    case DISTANCE -> {                        ClientConfig.CAMERA_DISTANCE_MODE.set(CameraDistanceMode.EXTRA);
                         ClientConfig.CAMERA_AIRPLANE_DISTANCE_EXTRA.set(9.0D);
                         ClientConfig.CAMERA_HELICOPTER_DISTANCE_EXTRA.set(3.0D);
                         ClientConfig.CAMERA_AIRPLANE_DISTANCE_TOTAL.set(20.0D);
@@ -522,16 +751,25 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
                 if (minecraft == null || !minecraft.hasSingleplayerServer()) {
                     return;
                 }
-                ServerConfig.MAX_YAW_RATE.set(90.0D);
-                ServerConfig.PITCH_SCALE.set(20.0D);
-                ServerConfig.ROLL_SCALE.set(6.0D);
-                ServerConfig.INPUT_TIMEOUT_TICKS.set(5);
-                ServerConfig.ALLOW_ROLL_BIRD.set(true);
-                ServerConfig.ALLOW_ROLL_YAW_HYBRID.set(true);
-                ServerConfig.ALLOW_CUSTOM.set(true);
-                ServerConfig.APPLY_AIRPLANE.set(true);
-                ServerConfig.APPLY_HELICOPTER.set(true);
-                ServerConfig.LOG_APPLY.set(false);
+                if (serverTab == ServerTab.FLIGHT) {
+                    ServerConfig.FIXED_WING_YAW_RATE.set(45.0D);
+                    ServerConfig.FIXED_WING_ROLL_SCALE.set(3.0D);
+                    ServerConfig.MAX_YAW_RATE.set(75.0D);
+                    ServerConfig.ROLL_SCALE.set(4.5D);
+                    ServerConfig.PITCH_SCALE.set(20.0D);
+                    ServerConfig.FIXED_WING_MAX_PITCH.set(45.0D);
+                    ServerConfig.FIXED_WING_PITCH_SOFT_ZONE.set(10.0D);
+                    ServerConfig.FIXED_WING_AUTO_SPRINT.set(true);
+                    ServerConfig.FIXED_WING_AUTO_PITCH_RETURN.set(true);
+                } else {
+                    ServerConfig.INPUT_TIMEOUT_TICKS.set(5);
+                    ServerConfig.ALLOW_ROLL_BIRD.set(true);
+                    ServerConfig.ALLOW_ROLL_YAW_HYBRID.set(true);
+                    ServerConfig.ALLOW_CUSTOM.set(true);
+                    ServerConfig.APPLY_AIRPLANE.set(true);
+                    ServerConfig.APPLY_HELICOPTER.set(true);
+                    ServerConfig.LOG_APPLY.set(false);
+                }
                 ServerConfig.SPEC.save();
             }
             case DIAGNOSTICS -> {
@@ -609,6 +847,10 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
         return Component.translatable("screen.sbwcontrol.aimmode." + mode.name());
     }
 
+    static Component rollFollowModeName(CameraRollMode mode) {
+        return Component.translatable("screen.sbwcontrol.rollmode." + mode.name());
+    }
+
     static Component fixedWingBackendName(FixedWingCameraBackend backend) {
         return Component.translatable("screen.sbwcontrol.fixedwingbackend." + backend.name());
     }
@@ -643,8 +885,11 @@ public final class SbwConfigScreen extends AbstractSbwScreen {
             CameraViewMode helicopter = ClientConfig.CAMERA_HELICOPTER_VIEW_MODE.get().resolve(global);
             Component hint = switch (viewTab) {
                 case MODE -> Component.translatable("screen.sbwcontrol.view_status",
-                        viewModeName(airplane), viewModeName(helicopter));
+                        viewModeName(airplane), viewModeName(helicopter),
+                        rollFollowModeName(ClientConfig.CAMERA_ROLL_FOLLOW_MODE.get()),
+                        rollFollowModeName(ClientConfig.CAMERA_HELICOPTER_ROLL_FOLLOW_MODE.get()));
                 case DYNAMIC -> Component.translatable("screen.sbwcontrol.dynamic_hint");
+                case BATTLEFIELD -> Component.translatable("screen.sbwcontrol.battlefield_hint");
                 case DISTANCE -> Component.translatable("screen.sbwcontrol.distance_status",
                         distanceModeName(ClientConfig.CAMERA_DISTANCE_MODE.get()),
                         String.format("%.1f", CameraDistanceController.getLastBaseDistance()),
